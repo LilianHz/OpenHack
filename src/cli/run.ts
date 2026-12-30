@@ -128,6 +128,23 @@ export async function runCli(args: string[], injectedWorkspace?: LocalWorkspace)
     const show = (status: DockerStatus) => values.json ? json(status) : console.log(safe(status.state === "ready" ? `${status.detail}. Pentests can run.` : status.state === "missing" ? `${status.detail}\nGet Docker: ${DOCKER_INSTALL_URL}` : status.detail));
     return show(await docker.status());
   }
+  if (command === "subdomains") {
+    const domain = requireArg(1, "domain");
+    const discovery = await workspace.pentests.discoverSubdomains({
+      domain,
+      apex: Boolean(values.apex),
+      activeDns: !values["no-dns"],
+    });
+    if (values.json) return json(discovery);
+    console.log(`Subdomains for ${safe(discovery.domain)} (${discovery.counts.resolved} resolved / ${discovery.counts.total} total)`);
+    for (const warning of discovery.warnings) console.log(`  Note: ${safe(warning)}`);
+    for (const item of discovery.subdomains) {
+      const ips = item.addresses.length ? ` -> ${item.addresses.slice(0, 3).join(", ")}` : "";
+      const sources = item.sources.length ? ` [${item.sources.join(", ")}]` : "";
+      console.log(`  ${item.resolution === "resolved" ? "+" : "-"} ${safe(item.hostname)}${safe(ips)}${safe(sources)}`);
+    }
+    return;
+  }
   if (command === "providers") {
     const providers = await providerStatuses(true, await readCredentials(workspace.home), (await workspace.getConfiguration()).customEndpoints ?? []);
     return values.json ? json(providers) : console.log(providers.map(provider => `${provider.id} ${provider.ready ? "ready" : "setup required"}\n  ${safe(provider.detail)}`).join("\n\n"));

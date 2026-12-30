@@ -8,6 +8,7 @@ export function parseCli(args: string[]) {
   return parseArgs({ args, allowPositionals: true, strict: true, options: {
     help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" },
     json: { type: "boolean" }, "no-open": { type: "boolean" }, all: { type: "boolean" },
+    apex: { type: "boolean" }, "no-dns": { type: "boolean" },
     openai: { type: "boolean" }, anthropic: { type: "boolean" },
     codex: { type: "boolean" }, "claude-code": { type: "boolean" },
     provider: { type: "string" }, port: { type: "string" }, home: { type: "string" }, model: { type: "string" },
@@ -44,6 +45,7 @@ const commands: Record<string, { usage: string; description: string; flags: stri
   providers: { usage: "providers [--json]", description: "Check API-key configuration and existing Codex/Claude Code subscription logins.\nSubscription providers use the installed CLI login without extra configuration.\nAlias: doctor.", flags: ["json"], min: 0, max: 0 },
   config: { usage: "config [set <key> <value>] [--json]", description: "Show settings, or set provider, model, workers, steps, reasoning, context, port, updateCheck or telemetry.\nUse reasoning default to clear an override. updateCheck and telemetry take on or off. Configure API keys in the dashboard\nor with OPENAI_API_KEY / ANTHROPIC_API_KEY. Alias: settings.", flags: ["json"], min: 0, max: 3 },
   docker: { usage: "docker [status] [--json]", description: "Pentests run in a Docker sandbox.\nShows whether Docker is installed and running, and where to get it when it is missing.\nOpenHack does not install Docker for you.", flags: ["json"], min: 0, max: 1 },
+  subdomains: { usage: "subdomains <domain> [--apex] [--no-dns] [--json]", description: "Enumerate subdomains for a domain using Certificate Transparency logs, passive DNS feeds,\nand wildcard-safe DNS checks, returning hosts ready to add to a pentest scope.\n\nOptions:  --apex    Enumerate the registrable apex domain (e.g. app.example.com -> example.com)\n          --no-dns  Skip active DNS wordlist probing (passive sources only)\n          --json    Print the full discovery result as JSON", flags: ["apex", "no-dns", "json"], min: 1, max: 1 },
   version: { usage: "version", description: "Print the installed OpenHack version.", flags: [], min: 0, max: 0 },
   update: { usage: "update [check] [--json]", description: "Download the newest OpenHack release, check it against its published checksum, and replace this copy.\nA running background dashboard is restarted on the new version. Refused while a scan or pentest is running.\ncheck: only say whether a newer version exists.\nTurn the automatic check off with: openhack config set updateCheck off", flags: ["json", "port"], min: 0, max: 1 },
 };
@@ -95,6 +97,7 @@ Run openhack to open the local dashboard, starting it in the background if neede
   providers                   Check provider availability (alias: doctor)
   config [set <key> <value>]   Show or update settings (alias: settings)
   docker [status]              Check Docker for pentests
+  subdomains <domain>          Enumerate subdomains for a pentest scope
   update [check]               Update OpenHack to the newest release
   help [command]              Show command-specific help
   version                     Print installed version

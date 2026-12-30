@@ -8,6 +8,7 @@ import { AccountError, type OpenHackAccount } from "../core/account";
 import { KeyRejectedError } from "../providers/models";
 import type { ProviderId, ProviderRef } from "../shared/providers";
 import { engagementInputSchema, engagementPatchSchema, pentestTriagePatchSchema, type EngagementInput, type EngagementPatch } from "../shared/pentest";
+import { subdomainDiscoverySchema } from "../shared/subdomains";
 import { settingsPatchSchema, projectSettingsPatchSchema, startScanSchema, triagePatchSchema } from "../shared/contracts";
 import { chatAskSchema } from "../shared/chat";
 import { dashboardFile } from "./static";
@@ -15,6 +16,7 @@ import { standalone } from "./embedded";
 import { localRequestError, mutationRequestError, securityHeaders } from "./security";
 import { DirectoryListingError, directoryListSchema, listDirectories } from "./directories";
 import { FolderPickerError, pickNativeFolder, type FolderPicker } from "./folder-picker";
+import { SubdomainDiscoveryError, createSubdomainDiscovery, type SubdomainDiscoveryService } from "./subdomains";
 import { openFindingSource, sourceEditors } from "./editors";
 import { timingSafeEqual } from "node:crypto";
 import { version } from "../../package.json";
@@ -32,7 +34,7 @@ export type DashboardAccount = Pick<OpenHackAccount, "view" | "startSignIn" | "s
 export type DashboardPentests = Pick<LocalPentests,
   "list" | "get" | "create" | "update" | "remove" | "runs" | "getRun" | "startRun" | "cancelRun" |
   "findings" | "updateFinding" | "setup" | "startDocker" | "prepare" | "runActivity" | "reportMarkdown" | "runFindings" | "resumeRun" | "reachable"
->;
+> & Partial<Pick<LocalPentests, "discoverSubdomains">>;
 
 const reachableSchema = z.object({ address: z.string().trim().min(1).max(2048) }).strict();
 
@@ -56,6 +58,8 @@ export interface DashboardOptions {
   lifecycle?: { home: string; instanceId: string; token: string; activeScans: () => number; shutdown: () => Promise<void> };
   /** Checks for and installs new versions; absent where the dashboard is embedded in a test. */
   updater?: Pick<Updater, "view" | "install" | "busy">;
+  /** Subdomain discovery service override; tests inject a fake. */
+  subdomains?: SubdomainDiscoveryService;
 }
 
 class HttpError extends Error {
@@ -82,6 +86,7 @@ function errorStatus(error: Error): number {
   if (error instanceof HttpError) return error.status;
   if (error instanceof DirectoryListingError) return error.status;
   if (error instanceof FolderPickerError) return error.status;
+  if (error instanceof SubdomainDiscoveryError) return error.status;
   if (error instanceof AccountError) return error.status;
   if (error instanceof z.ZodError) return 400;
   if (/not found|no saved scan/i.test(error.message)) return 404;
@@ -110,6 +115,7 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
     }
   }
   const pickDirectory = options.pickDirectory ?? pickNativeFolder;
+  const fallbackSubdomains = options.subdomains ?? createSubdomainDiscovery();
   let picking = false;
   const port = options.port ?? 6969;
   let shutdownRequested = false;
@@ -282,6 +288,17 @@ export function startDashboard(options: DashboardOptions): Bun.Server<void> {
             if (method !== "POST") throw new HttpError(405, "Method not allowed.");
             const { address } = pentestInput(reachableSchema, await body(request));
             return json({ reachable: await pentests.reachable(address) });
+          }
+          if (path === "/api/pentests/subdomains") {
+            if (method !== "POST") throw new HttpError(405, "Method not allowed.");
+            const input = pentestInput(subdomainDiscoverySchema, await body(request));
+            server.timeout(request, 0);
+            const discover = options.subdomains
+              ? options.subdomains.discover(input)
+              : pentests.discoverSubdomains
+                ? pentests.discoverSubdomains(input)
+                : fallbackSubdomains.discover(input);
+            return json({ discovery: await discover });
           }
           if (path === "/api/pentests/docker/start" || path === "/api/pentests/sandbox/prepare") {
             if (method !== "POST") throw new HttpError(405, "Method not allowed.");

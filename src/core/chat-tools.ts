@@ -5,6 +5,7 @@ import { createToolSet, scanToolArgumentSchemas, scanTools, type ToolSet } from 
 import type { Report } from "../harnesses/code-scanning/types";
 import type { LocalPentests } from "../harnesses/pentest/pentests";
 import { listDirectories } from "../server/directories";
+import { createSubdomainDiscovery } from "../server/subdomains";
 import type { FindingRecord, Settings, SettingsView, StartScanInput, TriagePatch, settingsPatchSchema } from "../shared/contracts";
 import { engagementInputSchema, scopeError, type EngagementInput, type EngagementPatch, type PentestFindingRecord } from "../shared/pentest";
 import { isCustomRef, providerIds, providerLabel, type ProviderModel, type ProviderRef, type ProviderStatus } from "../shared/providers";
@@ -31,7 +32,7 @@ export interface ChatActions {
   updateSettings(patch: z.infer<typeof settingsPatchSchema>): Promise<SettingsView>;
   refreshProviders(): Promise<ProviderStatus[]>;
   listModels(provider: ProviderRef): Promise<ProviderModel[]>;
-  pentests: Pick<LocalPentests, "list" | "get" | "getRun" | "create" | "update" | "remove" | "startRun" | "resumeRun" | "cancelRun" | "setup" | "startDocker" | "prepare" | "findings" | "updateFinding">;
+  pentests: Pick<LocalPentests, "list" | "get" | "getRun" | "create" | "update" | "remove" | "startRun" | "resumeRun" | "cancelRun" | "setup" | "startDocker" | "prepare" | "findings" | "updateFinding"> & Partial<Pick<LocalPentests, "discoverSubdomains">>;
 }
 
 const id = z.string().trim().min(1).max(200);
@@ -54,6 +55,11 @@ const specs = [
   { name: "get_pentest", description: "One pentest: target, scope, rules, budget and its runs.", args: z.object({ pentest_id: id }) },
   { name: "get_pentest_run", description: "One pentest run: state, phase, error, cost and its findings.", args: z.object({ pentest_id: id, run_id: id }) },
   { name: "get_pentest_setup", description: "Whether pentests can run here: Docker, the sandbox images and a pentest-capable model.", args: z.object({}) },
+  { name: "discover_subdomains", description: "Enumerate subdomains for a domain (CT logs, passive DNS and wildcard-safe DNS checks) so they can be added to a pentest's scope. Sends no attack traffic.", args: z.object({
+    domain: text(2048).min(1).describe("Domain or URL to enumerate subdomains for, e.g. example.com"),
+    apex: z.boolean().describe("True to enumerate the registrable apex domain (e.g. app.example.com -> example.com)"),
+    active_dns: z.boolean().describe("True to also check common subdomain labels via DNS"),
+  }) },
   { name: "get_settings", description: "Default provider and model, workers, steps, reasoning, port, custom instructions and each provider's status.", args: z.object({}) },
   { name: "list_models", description: "Models a provider offers.", args: z.object({ provider: text(80).describe("openai, anthropic, morph, silkcompute, codex, claude-code or custom:<id>") }) },
   { name: "list_folders", description: "Subfolders of a local folder, to find a project to scan. Empty path lists the home folder.", args: z.object({ path: text(4096) }) },
@@ -75,14 +81,14 @@ const specs = [
   { name: "prepare_pentest_sandbox", description: "Download or build the pentest sandbox images in the background.", args: z.object({}) },
   { name: "cancel_pentest_run", description: "Stop a running pentest run.", args: z.object({ pentest_id: id, run_id: id }) },
   // Confirmed by the person on a card
-  { name: "create_pentest", description: "Set up a pentest of a running web app the user is authorized to test; optionally start a run. Shown to the user as a Run / Cancel card. 0 means the default from Settings. budget_minutes is the whole run (mapping, testing and checking).", args: z.object({
-    name: text(120).min(1), target_url: text(2048).min(1), scope: text(4000).describe("Comma-separated hosts the test may reach; empty for the target's host"),
+  { name: "create_pentest", description: "Set up a pentest of a running web app the user is authorized to test; optionally start a run. Call discover_subdomains first when the user wants subdomains included in scope. Shown to the user as a Run / Cancel card. 0 means the default from Settings. budget_minutes is the whole run (mapping, testing and checking).", args: z.object({
+    name: text(120).min(1), target_url: text(2048).min(1), scope: text(20000).describe("Comma-separated hosts and subdomains the test may reach; empty for the target's host"),
     description: text(2000), authorized_by: text(200).min(1).describe("Who authorized this test, as the user said"), reference: text(200),
     destructive: z.boolean(), max_requests_per_second: z.number().min(0).max(100), budget_minutes: z.number().min(0).max(480), budget_usd: z.number().min(0).max(2000),
     start_run: z.boolean(),
   }) },
   { name: "update_pentest", description: "Edit a pentest. Empty strings, 0 and \"unchanged\" leave a field as is. budget_minutes is the whole run. Shown as a Run / Cancel card.", args: z.object({
-    pentest_id: id, name: text(120), target_url: text(2048), scope: text(4000), description: text(2000), authorized_by: text(200),
+    pentest_id: id, name: text(120), target_url: text(2048), scope: text(20000), description: text(2000), authorized_by: text(200),
     destructive: z.enum(["unchanged", "yes", "no"]), max_requests_per_second: z.number().min(0).max(100), budget_minutes: z.number().min(0).max(480),
     budget_usd: z.number().min(0).max(2000),
   }) },
@@ -190,7 +196,7 @@ export interface ChatToolResult { result: unknown; step: string }
 /** Runs a tool that does not need confirmation. Throws with a readable message on failure. */
 export async function runChatTool(actions: ChatActions, name: string, args: Record<string, unknown>, scope?: ChatScope): Promise<ChatToolResult> {
   const a = args as Record<string, never>;
-  const pentestTools = new Set(["list_pentests", "get_pentest", "get_pentest_run", "cancel_pentest_run", "start_docker", "prepare_pentest_sandbox"]);
+  const pentestTools = new Set(["list_pentests", "get_pentest", "get_pentest_run", "discover_subdomains", "cancel_pentest_run", "start_docker", "prepare_pentest_sandbox"]);
   if (scope && pentestTools.has(name)) throw pentestsOutside(scope);
   // Settings apply to every project, so a chat limited to one project does not change them.
   if (scope && name === "update_settings") throw new Error(`This chat is limited to ${scope.project}, so it does not change settings that apply to every project. Choose All projects in the composer to change settings.`);
@@ -254,6 +260,24 @@ export async function runChatTool(actions: ChatActions, name: string, args: Reco
       };
     }
     case "get_pentest_setup": return { result: await actions.pentests.setup(), step: "Checked pentest setup" };
+    case "discover_subdomains": {
+      const discover = actions.pentests.discoverSubdomains
+        ? (input: { domain: string; apex?: boolean; activeDns?: boolean }) => actions.pentests.discoverSubdomains!(input)
+        : createSubdomainDiscovery().discover;
+      const discovery = await discover({ domain: String(a.domain), apex: Boolean(a.apex), activeDns: Boolean(a.active_dns) });
+      return {
+        result: {
+          domain: discovery.domain,
+          wildcardDns: discovery.wildcardDns,
+          counts: discovery.counts,
+          scopeEntries: discovery.scopeEntries,
+          wildcardScope: `*.${discovery.domain}`,
+          warnings: discovery.warnings,
+          subdomains: discovery.subdomains.slice(0, 100),
+        },
+        step: `Discovered ${discovery.counts.resolved} resolved subdomains for ${discovery.domain}`,
+      };
+    }
     case "get_settings": {
       const settings = await actions.getSettings();
       return {
